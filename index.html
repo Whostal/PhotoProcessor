@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>证件照裁剪 / 文件大小调整工具（本地运行）</title>
+<style>
+  html,body{height:100%}
+  body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#1e1e1e;color:#eee;
+       display:flex;flex-direction:column;height:100vh;height:100dvh;-webkit-tap-highlight-color:transparent}
+  #bar{padding:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#2b2b2b}
+  .grp{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:0 8px;border-left:1px solid #444}
+  .grp.off{opacity:.4}
+  #wrap{flex:1;position:relative;overflow:hidden;min-height:200px}
+  #cv{position:absolute;left:0;top:0;touch-action:none;cursor:move}
+  #status{padding:6px 8px;padding-bottom:max(6px,env(safe-area-inset-bottom));font-size:13px;background:#2b2b2b;
+          display:flex;gap:6px 20px;flex-wrap:wrap}
+  #est{font-weight:bold;color:#ffd54f}
+  #info{flex:1;color:#bbb}
+  button,select,input[type=number]{font-size:16px;padding:4px 8px}
+  #kb{width:90px}
+  #exp{background:#00b36b;color:#fff;border:none;border-radius:4px;padding:6px 16px;cursor:pointer}
+  #exp:disabled{background:#555;cursor:wait}
+  @media (max-width:700px){
+    #bar{gap:6px;padding:6px;font-size:14px}
+    .grp{border-left:none;padding:0}
+    #status{font-size:12px}
+  }
+  #result{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,.85);
+          display:flex;align-items:center;justify-content:center;z-index:10}
+  #result[hidden]{display:none}
+  #rbox{background:#2b2b2b;padding:16px;border-radius:8px;width:min(420px,92vw);max-height:92vh;
+        overflow:auto;text-align:center;box-sizing:border-box}
+  #rimg{max-width:100%;max-height:40vh;background:#fff}
+  #rinfo{white-space:pre-line;font-size:14px}
+  .rbtn{display:block;width:100%;margin:8px 0;padding:10px;font-size:16px;border:none;border-radius:6px;
+        box-sizing:border-box;text-decoration:none;color:#fff;background:#00b36b;cursor:pointer}
+  .rbtn.gray{background:#555}
+  .tip{font-size:12px;color:#aaa;text-align:left;line-height:1.7}
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="openBtn">打开图片</button>
+  <input type="file" id="file" accept="image/*" hidden>
+  <span class="grp">
+    <label><input type="radio" name="task" value="crop" checked>裁剪证件照</label>
+    <label><input type="radio" name="task" value="full">不裁剪（只调大小）</label></span>
+  <span class="grp" id="cropOpts">尺寸：<select id="size"></select>
+    <button id="zin">＋</button><button id="zout">－</button>
+    <label><input type="radio" name="mode" value="resize" checked>标准像素(300DPI)</label>
+    <label><input type="radio" name="mode" value="raw">原始像素</label></span>
+  <span class="grp">格式：<select id="fmt">
+    <option value="png">PNG（无损）</option>
+    <option value="jpg">JPEG</option></select></span>
+  <span class="grp">文件大小：<select id="smode">
+    <option value="none">不调整</option>
+    <option value="max">压缩到不超过（≤）</option>
+    <option value="min">放大到超过（＞）</option>
+    <option value="near">自动（大了压缩到≤，小了放大到＞）</option></select>
+    <input type="number" id="kb" list="kbList" min="5" max="20000" value="50" inputmode="decimal" hidden>
+    <span id="kbUnit" hidden>KB</span>
+    <datalist id="kbList">
+      <option value="20"><option value="30"><option value="50"><option value="100">
+      <option value="200"><option value="300"><option value="500"><option value="1024"><option value="2048">
+    </datalist></span>
+  <button id="exp">导出</button>
+</div>
+<div id="wrap"><canvas id="cv"></canvas></div>
+<div id="status">
+  <span id="est">预计导出：—</span>
+  <span id="info"></span>
+</div>
+
+<div id="result" hidden><div id="rbox">
+  <img id="rimg" alt="导出结果">
+  <p id="rinfo"></p>
+  <button id="rshare" class="rbtn">保存 / 分享…</button>
+  <a id="rdl" class="rbtn">下载文件</a>
+  <button id="rclose" class="rbtn gray">关闭</button>
+  <div class="tip">
+    • 苹果：点“保存 / 分享”，选“<b>存储到‘文件’</b>”最稳妥（大小不会变）；选“存储图像”会存进相册。<br>
+    • 安卓：点“下载文件”，文件在“下载 / Download”文件夹。<br>
+    • 上传到报名网站时，尽量从“<b>文件 / 浏览</b>”里选，别从相册选。有的相册或网站会重新压缩，大小会变。
+  </div>
+</div></div>
+
+<script>
+// 名称: [宽mm, 高mm, 300DPI宽px, 300DPI高px] —— 可自行增改
+const SIZES = {
+  "一寸 (25×35mm)":        [25, 35, 295, 413],
+  "小一寸 (22×32mm)":      [22, 32, 260, 378],
+  "大一寸 (33×48mm)":      [33, 48, 390, 567],
+  "二寸 (35×49mm)":        [35, 49, 413, 579],
+  "小二寸 (35×45mm)":      [35, 45, 413, 531],
+  "中国护照 (33×48mm)":    [33, 48, 390, 567],
+  "美国护照/签证 (2×2in)": [50.8, 50.8, 600, 600],
+};
+const DOWN_MARGIN = 256;   // 自动模式压缩后：补到比目标少 256 字节（保证 ≤ 目标）
+const UP_MARGIN   = 512;   // 放大时：比目标多 512 字节（保证 > 目标）
+
+const UA = navigator.userAgent;
+const MOBILE = /Android|iPhone|iPad|iPod|HarmonyOS|Mobile/i.test(UA) ||
+               (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform));   // iPad
+const MAX_PIX = MOBILE ? 12600000 : 100000000;   // 手机上超过约 1260 万像素先缩小，防止白屏
+const HINT = MOBILE
+  ? "点“打开图片”选择照片。单指拖动=移动裁剪框，双指捏合/＋－=缩放"
+  : "点击“打开图片”或把图片拖进窗口。拖动=移动裁剪框，滚轮/＋－=缩放，方向键=微调";
+
+const $ = id => document.getElementById(id);
+const cv = $("cv"), ctx = cv.getContext("2d"), wrap = $("wrap"), sizeSel = $("size");
+for (const k in SIZES) sizeSel.add(new Option(k, k));
+$("info").textContent = /MicroMessenger| QQ\/|DingTalk/i.test(UA)
+  ? "⚠ 检测到微信/QQ/钉钉内置浏览器，可能无法保存图片。请点右上角“···”→“在浏览器打开”。" : HINT;
+
+let img = null, imgUrl = null, W = 0, H = 0, fname = "photo", origSize = 0, full = false, bigNote = "";
+let bx = 0, by = 0, bw = 0;
+let scale = 1, ox = 0, oy = 0, PW = 0, PH = 0, VW = 0, VH = 0, prev = null, drag = null, pinch = null;
+const pts = new Map();
+
+const ratio = () => { const s = SIZES[sizeSel.value]; return s[2] / s[3]; };
+const bh = () => bw / ratio();
+const mk = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+const free = c => { if (c && c.getContext) { c.width = 0; c.height = 0; } };   // 立即释放内存（iPhone 必需）
+const isRaw = () => document.querySelector("input[name=mode]:checked").value === "raw";
+const fmtSize = n => n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(2) + " MB";
+
+function clamp() {
+  const r = ratio();
+  bw = Math.max(20, Math.min(bw, Math.min(W, H * r)));
+  bx = Math.max(0, Math.min(bx, W - bw));
+  by = Math.max(0, Math.min(by, H - bh()));
+}
+
+// ---------- 打开 ----------
+function load(f) {
+  if (!f) return;
+  const url = URL.createObjectURL(f), im = new Image();
+  im.onload = () => {
+    let src = im, w = im.naturalWidth, h = im.naturalHeight;
+    bigNote = "";
+    if (w * h > MAX_PIX) {
+      const k = Math.sqrt(MAX_PIX / (w * h));
+      const c = mk(Math.floor(w * k), Math.floor(h * k)), g = c.getContext("2d");
+      g.imageSmoothingQuality = "high"; g.drawImage(im, 0, 0, c.width, c.height);
+      bigNote = `（原图 ${w}×${h}px 过大，已缩到 ${c.width}×${c.height}px 处理）`;
+      src = c; w = c.width; h = c.height;
+      URL.revokeObjectURL(url);
+    }
+    free(img);
+    if (imgUrl) URL.revokeObjectURL(imgUrl);
+    imgUrl = src === im ? url : null;
+    img = src; W = w; H = h;
+    fname = f.name.replace(/\.[^.]+$/, ""); origSize = f.size;
+    bw = Math.min(W, H * ratio()) * 0.8;
+    bx = (W - bw) / 2; by = (H - bh()) / 2;
+    layout();
+  };
+  im.onerror = () => {
+    URL.revokeObjectURL(url);
+    alert("无法打开该图片（可能是 HEIC 格式）。\n苹果手机请从“照片图库”选择（会自动转换）；其他情况请先转成 JPG。");
+  };
+  im.src = url;
+}
+$("openBtn").onclick = () => $("file").click();
+$("file").onchange = e => { load(e.target.files[0]); e.target.value = ""; };
+wrap.ondragover = e => e.preventDefault();
+wrap.ondrop = e => { e.preventDefault(); load(e.dataTransfer.files[0]); };
+
+// ---------- 预览（按屏幕分辨率绘制，高清屏不发糊） ----------
+function layout() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  VW = wrap.clientWidth; VH = wrap.clientHeight;
+  cv.width = Math.round(VW * dpr); cv.height = Math.round(VH * dpr);
+  cv.style.width = VW + "px"; cv.style.height = VH + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (!img) return;
+  scale = Math.min(VW / W, VH / H, 1);
+  PW = W * scale; PH = H * scale;
+  free(prev);
+  prev = mk(Math.max(1, Math.round(Math.min(W, PW * dpr))), Math.max(1, Math.round(Math.min(H, PH * dpr))));
+  const g = prev.getContext("2d"); g.imageSmoothingQuality = "high";
+  g.drawImage(img, 0, 0, prev.width, prev.height);
+  ox = (VW - PW) / 2; oy = (VH - PH) / 2;
+  draw();
+}
+window.addEventListener("resize", layout);
+
+function draw() {
+  ctx.clearRect(0, 0, VW, VH);
+  cv.style.cursor = full ? "default" : "move";
+  if (!img) return;
+  ctx.drawImage(prev, ox, oy, PW, PH);
+  if (full) {
+    $("info").textContent = `图片 ${W}×${H}px，${fmtSize(origSize)}${bigNote}  |  不裁剪模式：整张图片导出`;
+    scheduleEstimate(); return;
+  }
+  const x0 = ox + bx * scale, y0 = oy + by * scale, w = bw * scale, h = bh() * scale;
+  ctx.fillStyle = "rgba(0,0,0,.55)";
+  ctx.beginPath(); ctx.rect(ox, oy, PW, PH); ctx.rect(x0, y0, w, h); ctx.fill("evenodd");
+  ctx.strokeStyle = "#00ff88"; ctx.lineWidth = 2; ctx.strokeRect(x0, y0, w, h);
+  ctx.setLineDash([4, 4]); ctx.lineWidth = 1; ctx.beginPath();
+  ctx.moveTo(x0 + w / 2, y0); ctx.lineTo(x0 + w / 2, y0 + h);
+  for (const k of [1, 2]) { ctx.moveTo(x0, y0 + h * k / 3); ctx.lineTo(x0 + w, y0 + h * k / 3); }
+  ctx.stroke(); ctx.setLineDash([]);
+
+  const [mmw, mmh, pw, ph] = SIZES[sizeSel.value];
+  const cw = Math.round(bw), ch = Math.round(bh());
+  $("info").textContent = `图片 ${W}×${H}px，${fmtSize(origSize)}${bigNote}  |  裁剪区域 ${cw}×${ch}px  |  目标 ${pw}×${ph}px (${mmw}×${mmh}mm)` +
+    (cw < pw && !isRaw() ? "  ⚠ 原图像素不足，标准模式将放大" : "");
+  scheduleEstimate();
+}
+
+// ---------- 交互：单指/鼠标拖动，双指捏合缩放 ----------
+const gap = () => { const [a, b] = [...pts.values()]; return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)); };
+const startDrag = () => { const p = pts.values().next().value; drag = { x: p.x, y: p.y, bx, by }; };
+
+cv.addEventListener("pointerdown", e => {
+  if (!img || full) return;
+  e.preventDefault();
+  cv.setPointerCapture(e.pointerId);
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pts.size === 1) startDrag();
+  else if (pts.size === 2) { drag = null; pinch = { d: gap(), bw, cx: bx + bw / 2, cy: by + bh() / 2 }; }
+});
+cv.addEventListener("pointermove", e => {
+  if (!pts.has(e.pointerId)) return;
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && pts.size >= 2) {            // 双指张开=放大人像（裁剪框变小）
+    bw = pinch.bw * pinch.d / gap(); clamp();
+    bx = pinch.cx - bw / 2; by = pinch.cy - bh() / 2; clamp(); draw();
+  } else if (drag) {
+    bx = drag.bx + (e.clientX - drag.x) / scale;
+    by = drag.by + (e.clientY - drag.y) / scale;
+    clamp(); draw();
+  }
+});
+function endPt(e) {
+  if (!pts.delete(e.pointerId)) return;
+  if (pts.size < 2) pinch = null;
+  if (pts.size === 1) startDrag();
+  if (pts.size === 0) { drag = null; scheduleEstimate(); }
+}
+cv.addEventListener("pointerup", endPt);
+cv.addEventListener("pointercancel", endPt);
+
+function zoom(f) {
+  if (!img || full) return;
+  const cx = bx + bw / 2, cy = by + bh() / 2;
+  bw *= f; clamp();
+  bx = cx - bw / 2; by = cy - bh() / 2;
+  clamp(); draw();
+}
+cv.addEventListener("wheel", e => { e.preventDefault(); zoom(e.deltaY < 0 ? 0.95 : 1.05); }, { passive: false });
+$("zin").onclick = () => zoom(0.9);
+$("zout").onclick = () => zoom(1.1);
+
+window.addEventListener("keydown", e => {
+  const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (!d || !img || full || ["SELECT", "INPUT"].includes(e.target.tagName)) return;
+  e.preventDefault(); bx += d[0]; by += d[1]; clamp(); draw();
+});
+
+sizeSel.onchange = () => {
+  if (!img) return;
+  const cx = bx + bw / 2, cy = by + bh() / 2, h = bh();
+  bw = h * ratio(); clamp();
+  bx = cx - bw / 2; by = cy - bh() / 2;
+  clamp(); draw();
+};
+
+document.querySelectorAll("input[name=task]").forEach(r => r.onchange = () => {
+  full = document.querySelector("input[name=task]:checked").value === "full";
+  $("cropOpts").classList.toggle("off", full);
+  $("cropOpts").querySelectorAll("select,button,input").forEach(el => el.disabled = full);
+  if (img) draw();
+});
+document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = () => img && draw());
+$("fmt").onchange = scheduleEstimate;
+$("smode").onchange = () => {
+  const none = $("smode").value === "none";
+  $("kb").hidden = none; $("kbUnit").hidden = none;
+  scheduleEstimate();
+};
+$("kb").oninput = scheduleEstimate;
+
+function targetBytes() {
+  if ($("smode").value === "none") return 0;
+  const kb = parseFloat($("kb").value);
+  return kb >= 5 ? Math.round(kb * 1024) : 0;
+}
+
+// ---------- 图像处理 ----------
+function hqResize(src, sx, sy, sw, sh, tw, th) {
+  let c = mk(sw, sh);
+  c.getContext("2d").drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
+  while (c.width / 2 >= tw && c.height / 2 >= th) {
+    const n = mk(Math.round(c.width / 2), Math.round(c.height / 2));
+    const g = n.getContext("2d"); g.imageSmoothingQuality = "high";
+    g.drawImage(c, 0, 0, n.width, n.height); free(c); c = n;
+  }
+  const o = mk(tw, th), g = o.getContext("2d");
+  g.imageSmoothingQuality = "high"; g.drawImage(c, 0, 0, tw, th); free(c);
+  return o;
+}
+function whiteBg(src) {
+  const c = mk(src.width, src.height), g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0);
+  return c;
+}
+const enc = (c, fmt, q) => new Promise((res, rej) =>
+  c.toBlob(b => b ? b.arrayBuffer().then(a => res(new Uint8Array(a))) : rej(new Error("编码失败（图片可能过大）")),
+           fmt === "png" ? "image/png" : "image/jpeg", q));
+
+function getCrop() {
+  const [mmw, mmh, pw, ph] = SIZES[sizeSel.value], r = pw / ph;
+  let w = Math.round(bw), h = Math.round(w / r);
+  if (h > H) { h = H; w = Math.round(h * r); }
+  if (w > W) { w = W; h = Math.round(w / r); }
+  const x = Math.min(Math.max(0, Math.round(bx)), W - w);
+  const y = Math.min(Math.max(0, Math.round(by)), H - h);
+  return { x, y, w, h, mmw, mmh, pw, ph };
+}
+function buildBase(cr, raw) {
+  if (raw) {
+    const c = mk(cr.w, cr.h), g = c.getContext("2d");
+    g.imageSmoothingEnabled = false;
+    g.drawImage(img, cr.x, cr.y, cr.w, cr.h, 0, 0, cr.w, cr.h);
+    return c;
+  }
+  return hqResize(img, cr.x, cr.y, cr.w, cr.h, cr.pw, cr.ph);
+}
+
+// ---------- 压缩：不超过 limit 的最高画质，不够再缩像素 ----------
+async function compress(c0, limit, encF) {
+  let c = c0, shrunk = false;
+  for (let round = 0; round < 12; round++) {
+    let d = await encF(c, "jpg", 1);
+    if (d.length <= limit) return { d, q: 1, c, shrunk, fail: false };
+    let lo = 0.5, hi = 1;
+    d = await encF(c, "jpg", lo);
+    if (d.length <= limit) {
+      let best = { d, q: lo };
+      for (let i = 0; i < 7; i++) {
+        const m = (lo + hi) / 2, t = await encF(c, "jpg", m);
+        if (t.length <= limit) { best = { d: t, q: m }; lo = m; } else hi = m;
+      }
+      return { ...best, c, shrunk, fail: false };
+    }
+    const f = Math.max(0.5, Math.min(0.92, Math.sqrt(limit / d.length) * 0.95));
+    const nw = Math.round(c.width * f), nh = Math.round(c.height * f);
+    if (nw < 80 || nh < 80) break;
+    const nc = hqResize(c0, 0, 0, c0.width, c0.height, nw, nh);
+    if (c !== c0) free(c);
+    c = nc; shrunk = true;
+  }
+  let last;
+  for (const q of [0.4, 0.3, 0.2, 0.1]) {
+    last = await encF(c, "jpg", q);
+    if (last.length <= limit) return { d: last, q, c, shrunk, fail: false };
+  }
+  return { d: last, q: 0.1, c, shrunk, fail: true };
+}
+
+// ---------- 写入 DPI ----------
+const CRC = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(bytes) { let c = 0xFFFFFFFF; for (let i = 0; i < bytes.length; i++) c = CRC[(c ^ bytes[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+
+function pngSetDpi(src, dpi) {
+  const ppm = Math.round(dpi / 0.0254);
+  const chunk = new Uint8Array(21), dv = new DataView(chunk.buffer);
+  dv.setUint32(0, 9);
+  chunk.set([0x70, 0x48, 0x59, 0x73], 4);
+  dv.setUint32(8, ppm); dv.setUint32(12, ppm); chunk[16] = 1;
+  dv.setUint32(17, crc32(chunk.subarray(4, 17)));
+  const out = new Uint8Array(src.length + 21);
+  out.set(src.subarray(0, 33)); out.set(chunk, 33); out.set(src.subarray(33), 54);
+  return out;
+}
+function jpgSetDpi(b, dpi) {
+  const d = Math.min(65535, Math.round(dpi));
+  if (b[2] === 0xFF && b[3] === 0xE0 && b[6] === 0x4A && b[7] === 0x46 && b[8] === 0x49 && b[9] === 0x46) {
+    b[13] = 1; b[14] = d >> 8; b[15] = d & 255; b[16] = d >> 8; b[17] = d & 255;
+    return b;
+  }
+  const app0 = new Uint8Array([0xFF,0xE0,0,16,0x4A,0x46,0x49,0x46,0,1,1,1,d>>8,d&255,d>>8,d&255,0,0]);
+  const out = new Uint8Array(b.length + 18);
+  out.set(b.subarray(0, 2)); out.set(app0, 2); out.set(b.subarray(2), 20);
+  return out;
+}
+
+// ---------- 放大文件：插入不显示的注释数据（图像内容不变） ----------
+function jpgPad(b, P) {
+  const segs = []; let total = 0;
+  while (P - total >= 4) {
+    let n = Math.min(P - total, 65537);
+    const rest = P - total - n;
+    if (rest > 0 && rest < 4) n -= 4;
+    segs.push(n); total += n;
+  }
+  if (!total) return b;
+  const pos = 4 + ((b[4] << 8) | b[5]);
+  const out = new Uint8Array(b.length + total);
+  out.set(b.subarray(0, pos));
+  let p = pos;
+  for (const n of segs) {
+    out[p] = 0xFF; out[p + 1] = 0xFE; out[p + 2] = (n - 2) >> 8; out[p + 3] = (n - 2) & 255;
+    out.fill(0x20, p + 4, p + n); p += n;
+  }
+  out.set(b.subarray(pos), p);
+  return out;
+}
+function pngPad(b, P) {
+  if (P < 20) return b;
+  const L = P - 12, ch = new Uint8Array(P), dv = new DataView(ch.buffer);
+  dv.setUint32(0, L);
+  ch.set([0x74, 0x45, 0x58, 0x74], 4);
+  ch.set([67, 111, 109, 109, 101, 110, 116, 0], 8);
+  ch.fill(0x20, 16, 8 + L);
+  dv.setUint32(8 + L, crc32(ch.subarray(4, 8 + L)));
+  const pos = b.length - 12;
+  const out = new Uint8Array(b.length + P);
+  out.set(b.subarray(0, pos)); out.set(ch, pos); out.set(b.subarray(pos), pos + P);
+  return out;
+}
+const pad = (d, fmt, P) => P > 0 ? (fmt === "png" ? pngPad(d, P) : jpgPad(d, P)) : d;
+
+// ---------- 生成最终文件（预估和导出共用） ----------
+async function produce() {
+  const limit = targetBytes(), sm = $("smode").value, notes = [];
+  const canShrink = !!limit && (sm === "max" || sm === "near");
+  const canGrow   = !!limit && (sm === "min" || sm === "near");
+  let fmt = $("fmt").value, base, dpiOf;
+  if (full) {
+    base = mk(W, H); base.getContext("2d").drawImage(img, 0, 0);
+    dpiOf = () => 300;
+  } else {
+    const cr = getCrop(), raw = isRaw();
+    base = buildBase(cr, raw);
+    dpiOf = c => (!raw && c.width === cr.pw) ? 300 : c.width / (cr.mmw / 25.4);
+  }
+  const encF = async (c, f, q) => {
+    const d = await enc(c, f, q);
+    return f === "png" ? pngSetDpi(d, dpiOf(c)) : jpgSetDpi(d, dpiOf(c));
+  };
+
+  let c = base, d, q = 1, shrunk = false, fail = false, padded = 0, dir = "";
+  if (fmt === "png") {
+    d = await encF(c, "png");
+    if (canShrink && d.length > limit) {
+      fmt = "jpg"; dir = "down"; notes.push("PNG 无法压到该大小，已改用 JPEG");
+    }
+  }
+  if (fmt === "jpg") {
+    const jc = whiteBg(base);
+    c = jc;
+    d = await encF(c, "jpg", 1);
+    if (canShrink && d.length > limit) {
+      ({ d, q, c, shrunk, fail } = await compress(jc, limit, encF));
+      dir = "down";
+      if (c !== jc) free(jc);
+    }
+  }
+
+  if (dir === "down") {
+    if (sm === "near" && !fail && d.length < limit - DOWN_MARGIN) {
+      const before = d.length;
+      d = pad(d, fmt, limit - DOWN_MARGIN - before);
+      padded = d.length - before;
+    }
+  } else if (canGrow && d.length <= limit) {
+    const before = d.length;
+    d = pad(d, fmt, limit + UP_MARGIN - before);
+    padded = d.length - before;
+    dir = "up";
+  }
+  const w = c.width, h = c.height, dpi = dpiOf(c);
+  if (c !== base) free(c);
+  free(base);
+  return { d, fmt, w, h, q, dpi, shrunk, fail, limit, padded, dir, notes };
+}
+
+// ---------- 左下角：预计导出大小 ----------
+let estTimer = null, estId = 0;
+function scheduleEstimate() {
+  estId++; clearTimeout(estTimer);
+  if (!img) { $("est").textContent = "预计导出：—"; return; }
+  if (pts.size) { $("est").textContent = "预计导出：松手后计算"; return; }
+  $("est").textContent = "预计导出：计算中…";
+  estTimer = setTimeout(runEstimate, MOBILE ? 500 : 300);
+}
+async function runEstimate() {
+  const id = ++estId;
+  try {
+    const r = await produce();
+    if (id !== estId) return;
+    let s = `预计导出：${fmtSize(r.d.length)} · ${r.fmt.toUpperCase()} ${r.w}×${r.h}px`;
+    if (r.fmt === "jpg") s += ` · 画质${Math.round(r.q * 100)}%`;
+    if (r.shrunk) s += " · 已缩小像素以满足体积";
+    if (r.dir === "up") s += ` · 已放大（画质不变，超出目标 ${fmtSize(r.d.length - r.limit)}）`;
+    else if (r.padded) s += ` · 已补足（填充 ${fmtSize(r.padded)}）`;
+    if ($("smode").value === "min" && r.dir !== "up" && r.limit) s += " · 原本已大于目标，未放大";
+    r.notes.forEach(n => s += " · " + n);
+    if (r.fail) s += ` · ⚠ 无法压到 ${fmtSize(r.limit)} 以内`;
+    $("est").textContent = s;
+    $("est").style.color = r.fail ? "#ff7070" : "#ffd54f";
+  } catch (e) {
+    if (id === estId) $("est").textContent = "预计导出：计算失败";
+  }
+}
+
+// ---------- 导出 ----------
+let lastUrl = null, lastFile = null;
+$("exp").onclick = async () => {
+  if (!img) { alert("请先打开图片"); return; }
+  if (!full) {
+    const cr = getCrop();
+    if (!isRaw() && cr.w < cr.pw &&
+        !confirm(`裁剪区域只有 ${cr.w}×${cr.h}px，小于目标 ${cr.pw}×${cr.ph}px，\n需要放大（会变模糊）。是否继续？`)) return;
+  }
+  $("exp").disabled = true; $("info").textContent = "正在导出…";
+  try {
+    const r = await produce();
+    if (r.fail && !confirm(`已尽力压缩，最小只能到 ${fmtSize(r.d.length)}，仍超过目标 ${fmtSize(r.limit)}。\n仍然导出吗？`)) {
+      $("info").textContent = "已取消导出"; return;
+    }
+    const tag = full ? "" : "_" + sizeSel.value.split(" ")[0].replace("/", "_");
+    const kbTag = r.limit ? "_" + (r.d.length / 1024).toFixed(1) + "KB" : "";
+    const name = `${fname}${tag}${kbTag}.${r.fmt}`;
+    const type = r.fmt === "png" ? "image/png" : "image/jpeg";
+    const blob = new Blob([r.d], { type });
+    if (lastUrl) URL.revokeObjectURL(lastUrl);
+    lastUrl = URL.createObjectURL(blob);
+    const msg = `✅ 已导出 ${r.w}×${r.h}px，${fmtSize(r.d.length)}（${r.d.length} 字节），DPI ${Math.round(r.dpi)}`;
+
+    if (!MOBILE) {                               // 电脑：直接下载
+      const a = document.createElement("a");
+      a.href = lastUrl; a.download = name; a.click();
+      $("info").textContent = msg + "（保存在浏览器“下载”文件夹）";
+    } else {                                     // 手机：弹出结果窗口
+      let canShare = false;
+      try {
+        lastFile = new File([blob], name, { type });
+        canShare = !!(navigator.canShare && navigator.canShare({ files: [lastFile] }));
+      } catch (e) {}
+      $("rshare").hidden = !canShare;
+      $("rimg").src = lastUrl;
+      $("rdl").href = lastUrl; $("rdl").download = name;
+      $("rinfo").textContent = `${name}\n${r.w}×${r.h}px · ${fmtSize(r.d.length)}（${r.d.length} 字节）`;
+      $("result").hidden = false;
+      $("info").textContent = msg;
+    }
+  } catch (e) {
+    alert("导出失败：" + e.message);
+  } finally {
+    $("exp").disabled = false;
+  }
+};
+$("rshare").onclick = async () => {
+  try { await navigator.share({ files: [lastFile] }); }
+  catch (e) { if (e.name !== "AbortError") alert("分享失败，请改用“下载文件”。"); }
+};
+$("rclose").onclick = () => { $("result").hidden = true; };
+</script>
+</body>
+</html>
